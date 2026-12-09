@@ -1,0 +1,100 @@
+# M4: automated robustness testing. Read by `python -m wheat_mlops.robustness_suite`.
+# One run = run the M1-M3 evaluations, aggregate their results, apply the deployment gate,
+# write a report, log everything to MLflow and export a summary for Prometheus/Grafana.
+
+out_dir: data/robustness_suite            # runs/<run_id>/ per run; the newest is copied to latest/
+checkpoint: data/working/trained/best.pt  # model under test ({checkpoint} in the commands below)
+
+# Hashed into every run so a result can be traced back to the exact settings.
+config_files:
+  - robustness_suite.yaml
+  - perturbations.yaml
+  - stability.yaml
+  - params.yaml
+
+# Steps run in this order. A failed step is recorded and the remaining steps still run, so a
+# report (with the failure in it) is always produced. Sub-steps skip their own MLflow logging:
+# the M4 run logs everything in one place. `skip_if_exists` skips a step whose output exists.
+steps:
+  perturbations:            # M1-A: corrupted copies of the validation set
+    skip_if_exists: data/perturbed/manifest.csv
+    commands:
+      - [python, -m, wheat_mlops.perturbations, generate, --processed-dir, data/processed,
+         --out-dir, data/perturbed, --config, perturbations.yaml]
+  benchmark:                # M1-A/B: standard corruption benchmark + SPSA search
+    commands:
+      - [python, -m, wheat_mlops.robustness, --dataset-dir, data/perturbed,
+         --config, perturbations.yaml, --checkpoint, "{checkpoint}", --no-mlflow]
+  uncertainty:              # M2: confidence calibration (incl. synthetic domain shift)
+    commands:
+      - [python, -m, wheat_mlops.evaluate_uncertainty, --model-path, "{checkpoint}",
+         --out-dir, data/working/uncertainty, --no-mlflow]
+  stability:                # M3: bounding-box stability
+    commands:
+      - [python, -m, wheat_mlops.stability.collect, --checkpoint, "{checkpoint}", --overwrite]
+      - [python, -m, wheat_mlops.stability.metrics]
+      - [python, -m, wheat_mlops.stability.report, --no-mlflow]
+
+# Where the step outputs are read from when aggregating.
+inputs:
+  benchmark_results_dir: data/robustness/results   # newest run folder inside is used
+  uncertainty_dir: data/working/uncertainty
+  stability_dir: data/stability
+
+# Deployment gate. level "fail" blocks deployment, "warn" means deploy with caution.
+# A check whose metric could not be computed (step skipped or failed) counts as `missing_level`.
+# First thresholds; tune them as a team once the full run on real data is available.
+gate:
+  missing_level: warn
+  checks:
+    - name: clean_accuracy
+      metric: clean_map50_95
+      op: ">="
+      threshold: 0.45
+      level: fail
+      why: The model must be accurate on clean images first.
+    - name: average_robustness
+      metric: mean_map_retained
+      op: ">="
+      threshold: 0.80
+      level: fail
+      why: Averaged over all corruptions and severities, keep at least 80% of clean mAP.
+    - name: moderate_degradation
+      metric: min_map_retained_s3
+      op: ">="
+      threshold: 0.70
+      level: warn
+      why: At moderate severity (3), no corruption may cost more than 30% of clean mAP.
+    - name: spsa_worst_case
+      metric: spsa_map_retained
+      op: ">="
+      threshold: 0.50
+      level: warn
+      why: The hardest realistic setting found by SPSA keeps at least half of clean mAP.
+    - name: clean_calibration
+      metric: clean_ece
+      op: "<="
+      threshold: 0.10
+      level: warn
+      why: On clean images confidence should match accuracy (ECE at most 0.10).
+    - name: degraded_calibration
+      metric: worst_ece
+      op: "<="
+      threshold: 0.20
+      level: warn
+      why: Confidence must stay informative on degraded and domain-shifted images.
+    - name: box_stability
+      metric: mean_matched_ratio_s3
+      op: ">="
+      threshold: 0.80
+      level: fail
+      why: At moderate severity, at least 80% of clean-image boxes must still be found.
+    - name: box_overlap
+      metric: mean_iou_s3
+      op: ">="
+      threshold: 0.75
+      level: warn
+      why: Boxes found again should overlap their clean position well (IoU 0.75 or more).
+
+mlflow:
+  experiment: wheat-robustness   # tracking URI comes from params.yaml (mlflow.tracking_uri)
