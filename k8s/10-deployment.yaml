@@ -43,6 +43,8 @@ spec:
                   optional: true
             - name: STABILITY_SUMMARY_PATH   # M3: see monitoring/README.md ("Bounding-box stability")
               value: /app/stability/condition_summary.csv
+            - name: ROBUSTNESS_SUMMARY_PATH  # M4: see monitoring/README.md ("Automated robustness")
+              value: /app/robustness/robustness_summary.json
             - name: NGROK_DOMAIN
               valueFrom:
                 secretKeyRef:
@@ -76,6 +78,9 @@ spec:
             - name: stability-summary
               mountPath: /app/stability
               readOnly: true
+            - name: robustness-summary
+              mountPath: /app/robustness
+              readOnly: true
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
@@ -86,4 +91,8 @@ spec:
         - name: stability-summary      # optional: the API starts fine without this ConfigMap
           configMap:
             name: wheat-stability-summary
+            optional: true
+        - name: robustness-summary     # optional: M4 robustness_summary.json for /metrics
+          configMap:
+            name: wheat-robustness-summary
             optional: true

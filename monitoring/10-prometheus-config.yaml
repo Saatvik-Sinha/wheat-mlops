@@ -56,3 +56,51 @@ data:
             annotations:
               summary: "Wheat API instance is unreachable"
               description: "Scrape target wheat-api.wheat-mlops.svc:80 is reporting down."
+
+      # M4: automated robustness testing (wheat_api_robustness_* from robustness_summary.json)
+      - name: wheat_robustness_alerts
+        rules:
+          - alert: WheatRobustnessGateFailed
+            expr: max(wheat_api_robustness_gate_verdict) == 2
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Deployment gate says FAIL for the current model"
+              description: "The last robustness run failed at least one blocking check; see /robustness/summary."
+
+          - alert: WheatRobustnessRunFailed
+            expr: max(wheat_api_robustness_last_run_success) == 0
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The last robustness evaluation run failed"
+              description: "At least one step (M1 benchmark, M2 or M3) failed; check the step logs of the run."
+
+          - alert: WheatRobustnessRunStale
+            expr: time() - max(wheat_api_robustness_last_run_timestamp_seconds) > 604800
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "No robustness evaluation in the last 7 days"
+              description: "The last robustness run finished {{ $value | humanizeDuration }} ago."
+
+          - alert: WheatLiveConfidenceShift
+            expr: abs((sum(rate(wheat_api_detection_confidence_sum[15m])) / sum(rate(wheat_api_detection_confidence_count[15m]))) - scalar(max(wheat_api_robustness_reference{quantity="clean_mean_confidence"}))) > 0.15
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Live detection confidence moved away from the clean reference"
+              description: "Mean confidence of live detections differs by {{ $value }} from the clean-image reference: possible domain shift."
+
+          - alert: WheatLiveDetectionCountShift
+            expr: abs((sum(rate(wheat_api_detections_per_image_sum[15m])) / sum(rate(wheat_api_detections_per_image_count[15m]))) / scalar(max(wheat_api_robustness_reference{quantity="clean_mean_detections"})) - 1) > 0.3
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Live detections per image moved away from the clean reference"
+              description: "Mean detections per image differ by {{ $value | humanizePercentage }} from the clean-image reference."
