@@ -82,6 +82,37 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  # M4: the real robustness evaluation needs the Kaggle data and the trained model, which CI
+  # does not have. This job runs the whole M4 chain (aggregate -> deployment gate -> report ->
+  # Prometheus summary) on synthetic M1-M3 outputs, so the gate logic and the report are
+  # checked on every change. The report is attached to the run and shown in the job summary.
+  robustness-gate:
+    name: Robustness gate (M4, synthetic data)
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Run the robustness suite and apply the deployment gate
+        env:
+          PYTHONPATH: src/python
+        run: |
+          uv run --no-project --python "$PYTHON_VERSION" \
+            --with pandas --with pyyaml --with matplotlib --with scikit-learn --with python-dotenv \
+            python -m wheat_mlops.robustness_suite demo --skip-mlflow --fail-on fail \
+              --out-dir robustness-demo
+      - name: Show the report in the job summary
+        if: always()
+        run: cat robustness-demo/latest/robustness_report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the robustness report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: robustness-report
+          path: robustness-demo/latest
+
   deploy-pages:
     name: Deploy frontend to GitHub Pages
     # Deploy only from the protected pipeline branch, never from PRs.

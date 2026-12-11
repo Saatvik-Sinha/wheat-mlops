@@ -24,3 +24,9 @@ entry_points:
       n_bins: {type: int, default: 10}
       num_samples: {type: int, default: 50}
     command: "python -m wheat_mlops.evaluate_uncertainty --iou-thresh {iou_thresh} --n-bins {n_bins} --num-samples {num_samples}"
+
+  robustness_suite:
+    parameters:
+      config: {type: str, default: "robustness_suite.yaml"}
+      fail_on: {type: str, default: "never"}
+    command: "python -m wheat_mlops.robustness_suite run --config {config} --fail-on {fail_on}"

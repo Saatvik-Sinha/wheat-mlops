@@ -46,3 +46,20 @@ stages:
     - stability.yaml
     outs:
     - data/stability
+
+  # M4: M1 benchmark + SPSA and M2 run here; M1 data and M3 come from the stages above.
+  robustness_suite:
+    cmd: python -m wheat_mlops.robustness_suite run --skip perturbations stability
+    deps:
+    - src/python/wheat_mlops/robustness_suite
+    - src/python/wheat_mlops/robustness.py
+    - src/python/wheat_mlops/evaluate_uncertainty.py
+    - src/python/wheat_mlops/uncertainty
+    - data/processed
+    - data/perturbed
+    - data/stability
+    - data/working/trained/best.pt
+    - robustness_suite.yaml
+    - perturbations.yaml
+    outs:
+    - data/robustness_suite/latest
