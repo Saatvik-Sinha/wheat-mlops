@@ -269,6 +269,61 @@ def test_cli_demo_poor_model_blocks_deployment(tmp_path, monkeypatch):
     assert main([*args[:2], "good", *args[3:]]) == 0
 
 
+def test_mini_config_inherits_gate_and_overrides_steps():
+    from wheat_mlops.robustness_suite.suite import load_config
+
+    mini = load_config(ROOT / "robustness_suite.mini.yaml")
+    assert "base" not in mini
+    assert mini["gate"] == CONFIG["gate"]  # thresholds come from the main config
+    assert mini["checkpoint"] == CONFIG["checkpoint"]
+    assert list(mini["steps"]) == [
+        "subset",
+        "perturbations",
+        "benchmark",
+        "uncertainty",
+        "stability",
+    ]
+    assert all("mini" in v for v in mini["inputs"].values())
+    assert mini["out_dir"] != CONFIG["out_dir"]
+    for name in mini["config_files"]:
+        assert (ROOT / name).is_file(), name
+
+
+def test_subset_copies_a_source_balanced_mini_dataset(tmp_path):
+    import pandas as pd
+    from wheat_mlops.robustness_suite.subset import make_subset, pick_images
+
+    processed = tmp_path / "processed"
+    for kind in ("images", "labels"):
+        (processed / kind / "val").mkdir(parents=True)
+    rows = []
+    for i in range(12):
+        image_id = f"img{i:02d}"
+        source = ["siteA", "siteB", "siteC"][i % 3]
+        rows.append({"image_id": image_id, "split": "val", "source": source, "n_boxes": i})
+        (processed / "images" / "val" / f"{image_id}.jpg").write_bytes(b"jpg")
+        if i != 0:  # img00 is a background image without a label file
+            (processed / "labels" / "val" / f"{image_id}.txt").write_text("0 .5 .5 .1 .1\n")
+    rows.append({"image_id": "trainimg", "split": "train", "source": "siteA", "n_boxes": 3})
+    pd.DataFrame(rows).to_csv(processed / "split.csv", index=False)
+
+    split = pd.read_csv(processed / "split.csv", dtype={"image_id": str})
+    picked = pick_images(split, 6, seed=1)
+    assert picked == pick_images(split, 6, seed=1)  # deterministic
+    sources = split.set_index("image_id").loc[picked, "source"]
+    assert sources.value_counts().to_dict() == {"siteA": 2, "siteB": 2, "siteC": 2}
+
+    out = tmp_path / "mini"
+    chosen = make_subset(processed, out, 12)
+    assert len(list((out / "images" / "val").iterdir())) == 12
+    assert (out / "labels" / "val" / "img00.txt").read_text() == ""
+    mini_split = pd.read_csv(out / "split.csv")
+    assert set(mini_split["image_id"]) == set(chosen) and set(mini_split["split"]) == {"val"}
+    assert yaml.safe_load((out / "dataset.yaml").read_text())["val"] == "images/val"
+    with pytest.raises(ValueError, match="only 12 validation images"):
+        make_subset(processed, tmp_path / "too_many", 13)
+
+
 def test_mlflow_run_has_reproducibility_params_and_artifacts(tmp_path, monkeypatch):
     mlflow = pytest.importorskip("mlflow")
     monkeypatch.chdir(tmp_path)  # tracking_uri() finds no params.yaml -> set it explicitly

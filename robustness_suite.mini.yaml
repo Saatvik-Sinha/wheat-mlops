@@ -1,0 +1,49 @@
+# M4 quick run: the whole pipeline on ~15 validation images (minutes instead of hours on CPU).
+# Shows how the system works; the numbers are far too noisy to judge the model with.
+#   python -m wheat_mlops.robustness_suite run --config robustness_suite.mini.yaml
+# Everything not set here (checkpoint, gate thresholds) comes from robustness_suite.yaml.
+base: robustness_suite.yaml
+
+out_dir: data/robustness_suite_mini
+
+config_files:
+  - robustness_suite.mini.yaml
+  - robustness_suite.yaml
+  - perturbations.mini.yaml
+  - stability.yaml
+  - params.yaml
+
+steps:
+  subset:                   # copy 15 validation images (balanced over field sites)
+    commands:
+      - [python, -m, wheat_mlops.robustness_suite.subset, --processed-dir, data/processed,
+         --out-dir, data/processed_mini, --n-images, "15"]
+  perturbations:            # M1-A on the mini set
+    commands:
+      - [python, -m, wheat_mlops.perturbations, generate, --processed-dir, data/processed_mini,
+         --out-dir, data/perturbed_mini, --config, perturbations.mini.yaml, --overwrite]
+  benchmark:                # M1-A/B: benchmark on ~10 images, SPSA on 5
+    commands:
+      - [python, -m, wheat_mlops.robustness, --dataset-dir, data/perturbed_mini,
+         --config, perturbations.mini.yaml, --checkpoint, "{checkpoint}",
+         --results-dir, data/robustness_mini/results, --no-mlflow]
+  uncertainty:              # M2 on the 15 images
+    commands:
+      - [python, -m, wheat_mlops.evaluate_uncertainty, --model-path, "{checkpoint}",
+         --data-yaml, data/processed_mini/dataset.yaml,
+         --out-dir, data/working/uncertainty_mini, --no-mlflow]
+  stability:                # M3 on the 15 images
+    commands:
+      - [python, -m, wheat_mlops.stability.collect, --perturbed-dir, data/perturbed_mini,
+         --out-dir, data/stability_mini, --checkpoint, "{checkpoint}", --overwrite]
+      - [python, -m, wheat_mlops.stability.metrics, --out-dir, data/stability_mini]
+      - [python, -m, wheat_mlops.stability.report, --out-dir, data/stability_mini,
+         --perturbed-dir, data/perturbed_mini, --no-mlflow]
+
+inputs:
+  benchmark_results_dir: data/robustness_mini/results
+  uncertainty_dir: data/working/uncertainty_mini
+  stability_dir: data/stability_mini
+
+mlflow:
+  experiment: wheat-robustness-mini   # kept apart from real evaluations

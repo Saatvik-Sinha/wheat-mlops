@@ -585,6 +585,18 @@ uv run dvc repro robustness_suite                                       # as a D
 uv run mlflow run . -e robustness_suite --env-manager local             # as an MLflow project
 ```
 
+**Quick run (about 15 images, minutes on a CPU).** To see the whole system work without the
+multi-hour evaluation, `robustness_suite.mini.yaml` copies 15 validation images
+(`wheat_mlops.robustness_suite.subset`, balanced over field sites) and runs every step on them
+(SPSA searches on 5 images with 3 iterations, `perturbations.mini.yaml`). It inherits the
+checkpoint and gate thresholds from `robustness_suite.yaml` and writes to
+`data/robustness_suite_mini/` (MLflow experiment `wheat-robustness-mini`). Its numbers are too
+noisy to judge a model; use it to check the pipeline end to end.
+
+```bash
+uv run python -m wheat_mlops.robustness_suite run --config robustness_suite.mini.yaml
+```
+
 Add `--fail-on fail` to exit with code 2 when the gate says FAIL (use it in CI before deploying);
 `--fail-on warn` also stops on WARN (exit 3). A crashed run exits with 1, and `--skip-mlflow`
 skips MLflow. Every run writes `data/robustness_suite/runs/<run_id>/` (report, `tables/*.csv`,

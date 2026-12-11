@@ -31,7 +31,13 @@ HISTORY_NAME = "runs_history.jsonl"
 
 
 def load_config(path: str | Path) -> dict:
-    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    """Read a suite config. ``base: other.yaml`` inherits every top-level key it does not set."""
+    path = Path(path)
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    base = config.pop("base", None)
+    if base:
+        return {**load_config(path.parent / base), **config}
+    return config
 
 
 def read_history(out_dir: Path) -> list[dict]:
