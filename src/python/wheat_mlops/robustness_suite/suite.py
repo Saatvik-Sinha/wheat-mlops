@@ -118,7 +118,14 @@ def run_suite(
         suffix += 1
     run_id = run_dir.name
     run_dir.mkdir(parents=True)
-    checkpoint = checkpoint or config.get("checkpoint", "data/working/trained/best.pt")
+    if not checkpoint:
+        configured = config.get("checkpoint", "data/working/trained/best.pt")
+        for candidate in (configured, "checkpoints/trained/best.pt"):
+            if Path(candidate).is_file():
+                checkpoint = candidate
+                break
+        else:
+            checkpoint = configured
 
     # 1. run the M1-M3 steps (or reuse what is on disk)
     if reuse_outputs:
