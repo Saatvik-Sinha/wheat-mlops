@@ -167,16 +167,17 @@ def create_degraded_dataset(
     out_dir.mkdir(parents=True, exist_ok=True)
     saved_paths: list[Path] = []
 
+    sev = DegradationSeverity(severity)
     for idx, img_path in enumerate(image_paths):
         p = Path(img_path)
         img = Image.open(p).convert("RGB")
 
         # Apply severity degradation
-        degraded = apply_degradation(img, severity=severity, seed=seed + idx)
+        degraded = apply_degradation(img, severity=sev, seed=seed + idx)
 
         # Apply optional domain shift
         if domain_shift:
-            degraded = apply_domain_shift(degraded, shift_type=domain_shift, severity=str(severity))
+            degraded = apply_domain_shift(degraded, shift_type=domain_shift, severity=sev.value)
 
         target_path = out_dir / p.name
         degraded.save(target_path, quality=95)

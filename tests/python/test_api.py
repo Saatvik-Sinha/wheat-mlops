@@ -194,13 +194,32 @@ def test_ngrok_failure_does_not_break_the_api(monkeypatch):
     assert api.start_ngrok() is None
 
 
-def test_uncertainty_metrics_recorded(client):
-    # FakeDetector returns boxes with conf 0.9 and 0.5; none < 0.5
+def test_uncertainty_metrics_recorded(client, detector):
+    # Initialized at 0.0; FakeDetector defaults (0.9, 0.5) keep it 0.0
+    text = client.get("/metrics").text
+    assert 'wheat_api_uncertain_detections_total{model_version="unversioned"} 0.0' in text
+
     upload(client)
     text = client.get("/metrics").text
-    assert "wheat_api_uncertain_detections_total" in text
+    assert 'wheat_api_uncertain_detections_total{model_version="unversioned"} 0.0' in text
+
+    # Boxes below 0.50 increment the uncertainty counter
+    detector.boxes = [(1.0, 2.0, 10.0, 12.0, 0.3), (2.0, 3.0, 12.0, 14.0, 0.49)]
+    upload(client)
+    text = client.get("/metrics").text
+    assert 'wheat_api_uncertain_detections_total{model_version="unversioned"} 2.0' in text
 
 
-def test_uncertainty_summary_endpoint(client):
-    response = client.get("/uncertainty/summary")
-    assert response.status_code in (200, 404)
+def test_uncertainty_summary_endpoint(client, monkeypatch, tmp_path):
+    missing_path = tmp_path / "missing_summary.json"
+    monkeypatch.setenv("UNCERTAINTY_SUMMARY_PATH", str(missing_path))
+    missing_resp = client.get("/uncertainty/summary")
+    assert missing_resp.status_code == 404
+    assert missing_resp.json()["status"] == "no_uncertainty_run_yet"
+
+    summary_path = tmp_path / "uncertainty_summary.json"
+    summary_path.write_text('[{"condition": "clean", "ece": 0.05}]', encoding="utf-8")
+    monkeypatch.setenv("UNCERTAINTY_SUMMARY_PATH", str(summary_path))
+    ok_resp = client.get("/uncertainty/summary")
+    assert ok_resp.status_code == 200
+    assert ok_resp.json() == [{"condition": "clean", "ece": 0.05}]
