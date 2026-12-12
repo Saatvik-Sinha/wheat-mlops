@@ -23,4 +23,4 @@ entry_points:
       iou_thresh: {type: float, default: 0.5}
       n_bins: {type: int, default: 10}
       num_samples: {type: int, default: 50}
-    command: "python -m wheat_mlops.evaluate_uncertainty --iou-thresh {iou_thresh} --n-bins {n_bins} --num-samples {num_samples}"
+    command: "python -m wheat_mlops.evaluate_uncertainty --model-path \"{model_path}\" --iou-thresh {iou_thresh} --n-bins {n_bins} --num-samples {num_samples}"

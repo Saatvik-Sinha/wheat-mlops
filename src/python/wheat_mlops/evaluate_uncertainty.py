@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pandas as pd
 import yaml
+from PIL import Image
 from ultralytics import YOLO
 
 from wheat_mlops.config import load_params
@@ -121,7 +122,12 @@ def load_validation_records(
 
     for img_p in image_paths:
         label_file = labels_dir / f"{img_p.stem}.txt"
-        gts = load_yolo_labels(label_file) if label_file.is_file() else []
+        if label_file.is_file():
+            with Image.open(img_p) as im:
+                img_w, img_h = im.size
+            gts = load_yolo_labels(label_file, img_width=img_w, img_height=img_h)
+        else:
+            gts = []
         records.append(
             {
                 "image_path": str(img_p),
