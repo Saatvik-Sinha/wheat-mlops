@@ -13,8 +13,10 @@ Env:  MODEL_PATH         default /app/models/best.pt
       INFERENCE_THREADS  torch CPU threads, default 2
       CORS_ORIGINS       comma-separated origins, default "*"
       MAX_UPLOAD_MB      default 10
+      UNCERTAINTY_SUMMARY_PATH path to offline uncertainty summary JSON
 
-Endpoints: POST /predict, GET /health, GET /metrics (Prometheus), GET /docs.
+Endpoints: POST /predict, GET /health, GET /metrics (Prometheus),
+           GET /uncertainty/summary, GET /docs.
 Metric names and labels follow the contract in monitoring/README.md.
 """
 
@@ -221,6 +223,8 @@ def create_app(detector: YoloDetector | None = None) -> FastAPI:
 
     metrics = Metrics()
     model_version = os.getenv("MODEL_VERSION", "unversioned")
+    # Initialize labeled counter at 0.0 so Prometheus/Grafana sees the series at startup.
+    metrics.uncertain_detections.labels(model_version)
     max_bytes = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
 
     @asynccontextmanager
@@ -349,7 +353,12 @@ def create_app(detector: YoloDetector | None = None) -> FastAPI:
 
     @app.get("/uncertainty/summary")
     def uncertainty_summary():
-        summary_path = Path("data/working/uncertainty/uncertainty_summary.json")
+        summary_path = Path(
+            os.getenv(
+                "UNCERTAINTY_SUMMARY_PATH",
+                "data/working/uncertainty/uncertainty_summary.json",
+            )
+        )
         if summary_path.is_file():
             import json
 
