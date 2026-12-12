@@ -1,9 +1,13 @@
 """Tests for M2: Detection Uncertainty Estimation & Confidence Calibration."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from PIL import Image
 from wheat_mlops.uncertainty import (
+    DegradationSeverity,
+    UncertaintyEvaluator,
     apply_degradation,
     box_iou,
     compute_brier_score,
@@ -11,10 +15,12 @@ from wheat_mlops.uncertainty import (
     compute_ece,
     compute_iou_matrix,
     compute_mce,
+    create_degraded_dataset,
     match_predictions,
     plot_reliability_diagram,
 )
 from wheat_mlops.uncertainty.degradation import apply_domain_shift
+from wheat_mlops.uncertainty.evaluator import load_yolo_labels
 
 # -------------------------------------------------------------------------
 # Section B: IoU and One-to-One Matching Tests
@@ -196,3 +202,78 @@ def test_apply_domain_shift():
     # Color temperature should boost red over blue
     color_arr = np.array(color)
     assert color_arr[..., 0].mean() > color_arr[..., 2].mean()
+
+
+def test_create_degraded_dataset_enum_and_domain_shift(tmp_path):
+    src = tmp_path / "sample.jpg"
+    Image.new("RGB", (64, 64), color=(100, 100, 100)).save(src)
+
+    mild_dir = tmp_path / "mild"
+    heavy_dir = tmp_path / "heavy"
+    mild_paths = create_degraded_dataset(
+        [src], mild_dir, severity=DegradationSeverity.MILD, domain_shift="fog", seed=7
+    )
+    heavy_paths = create_degraded_dataset(
+        [src], heavy_dir, severity=DegradationSeverity.HEAVY, domain_shift="fog", seed=7
+    )
+    assert len(mild_paths) == 1 and mild_paths[0].is_file()
+    assert len(heavy_paths) == 1 and heavy_paths[0].is_file()
+    # Heavy fog shifts brightness towards 220 much more than mild fog
+    assert np.mean(np.array(Image.open(heavy_paths[0]))) > np.mean(
+        np.array(Image.open(mild_paths[0]))
+    )
+
+
+def test_load_yolo_labels_uses_image_dimensions(tmp_path):
+    label_path = tmp_path / "sample.txt"
+    label_path.write_text("0 0.5 0.5 0.2 0.4\n", encoding="utf-8")
+    boxes = load_yolo_labels(label_path, img_width=200, img_height=100)
+    assert boxes == [(80.0, 30.0, 120.0, 70.0)]
+
+
+class _DummyTensor:
+    def __init__(self, data):
+        self._data = np.array(data, dtype=float)
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self._data
+
+
+class _FakeYoloModel:
+    def predict(self, image, **kwargs):
+        boxes = SimpleNamespace(
+            xyxy=_DummyTensor([[80.0, 30.0, 120.0, 70.0]]),
+            conf=_DummyTensor([0.85]),
+        )
+        return [SimpleNamespace(boxes=boxes)]
+
+
+def test_uncertainty_evaluator_suite_writes_summary(tmp_path):
+    img_path = tmp_path / "img1.jpg"
+    Image.new("RGB", (200, 100), color=(80, 120, 60)).save(img_path)
+
+    records = [
+        {
+            "image_path": str(img_path),
+            "image_id": "img1",
+            "ground_truths": [(80.0, 30.0, 120.0, 70.0)],
+        }
+    ]
+    evaluator = UncertaintyEvaluator(model=_FakeYoloModel(), imgsz=128)
+    out_dir = tmp_path / "out"
+    results = evaluator.evaluate_suite(
+        image_records=records,
+        output_dir=out_dir,
+        conditions=["clean", "mild_degraded"],
+        n_bins=5,
+    )
+
+    assert set(results.keys()) == {"clean", "mild_degraded"}
+    assert results["clean"].calibration.tp_count == 1
+    assert (out_dir / "uncertainty_summary.json").is_file()
+    assert (out_dir / "uncertainty_summary.csv").is_file()
+    assert (out_dir / "degradation_comparison.png").is_file()
+    assert (out_dir / "reliability_clean.png").is_file()
