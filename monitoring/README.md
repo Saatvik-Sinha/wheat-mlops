@@ -143,6 +143,12 @@ The backend service (`wheat-api`) is expected to expose a standard Prometheus te
 - **Recommended Buckets**:
   `[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.0]`
 
+### 6. `wheat_api_uncertain_detections_total`
+- **Type**: Counter
+- **Description**: Total detected boxes with confidence below `0.50`.
+- **Labels**:
+  - `model_version`: Identifier/tag of the model checkpoint.
+
 ---
 
 ## Bounding-box stability (M3)
