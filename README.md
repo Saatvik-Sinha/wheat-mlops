@@ -498,7 +498,10 @@ matched detection ratio, new / missed boxes, detection count difference, mean Io
 boxes, `stability_iou` (misses count as 0), box centre displacement (px and relative to box size),
 width / height change (%), mean log area ratio (grow vs shrink), and confidence change.
 
-Run (needs the M1 dataset and a trained checkpoint; `data/working/trained/best.pt` is used first):
+Run (needs the M1 dataset and a trained checkpoint; the first one that exists out of
+`data/working/trained/best.pt`, `checkpoints/trained/best.pt`, `checkpoints/base/yolov8n_base.pt`,
+`checkpoints/pretrained/yolov8n.pt` is used, or pass `--checkpoint`. Check the
+`Using checkpoint: ...` line it prints: the base/pretrained models are untrained for wheat):
 
 ```bash
 uv run python -m wheat_mlops.stability.collect --max-images 10   # quick smoke run, then drop the flag
@@ -526,3 +529,21 @@ minikube kubectl -- create configmap wheat-stability-summary -n wheat-mlops \
     --dry-run=client -o yaml | minikube kubectl -- apply -f -
 minikube kubectl -- apply -f k8s/ -f monitoring/
 ```
+
+**Checking the results by eye.** Open these files in `data/stability/report/`:
+
+- `plots/boxes_<image_id>.png`: one image, every corruption at severity 1, 3, 5. Green = boxes on the
+  clean image, red = boxes on the degraded image. Thin red boxes sitting exactly on green ones mean
+  *stable*. Green boxes with no red box mean a wheat head was *lost* (typical for strong blur); red
+  boxes with no green box are *new* detections (typical for strong noise).
+- `plots/stability_vs_severity.png` and the three `heatmap_*.png`: curves should fall (matched ratio,
+  IoU) or rise (displacement, count difference) with severity, with severity 1 close to perfect.
+- `tables/stability_tables.md`: the same numbers as text.
+- Spot-check one number by hand: pick a row of `metrics/per_image_stability.csv`, then count boxes for
+  that image and condition in `detections/<condition>_boxes.csv` (`n_clean`, `n_degraded`).
+- MLflow UI, experiment `wheat-stability`: one curve per corruption.
+
+First real run (10 validation images, trained checkpoint): severity 1 gives matched ratio about 0.97-0.98
+and mean IoU about 0.96-0.98 for every corruption. At severity 5, Gaussian blur is the most damaging
+(matched ratio 0.59, about 17 detections of difference per image), Gaussian noise adds many new boxes
+and drops confidence, while brightness, contrast and JPEG stay above 0.9 matched ratio.

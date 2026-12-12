@@ -3,7 +3,7 @@ stages:
   download_data:
     cmd: python -m wheat_mlops.download_data
     deps:
-    - path: src\python\wheat_mlops\download_data.py
+    - path: src/python/wheat_mlops/download_data.py
       hash: md5
       md5: f6398314e135af6a050c578ffd3c80ba
       size: 2691
@@ -12,7 +12,7 @@ stages:
         data.competition: global-wheat-detection
         data.raw_dir: data/raw
     outs:
-    - path: data\raw
+    - path: data/raw
       hash: md5
       md5: 301781641131f70237314d797c7a7760.dir
       size: 643571148
@@ -47,8 +47,8 @@ stages:
     outs:
     - path: data/processed
       hash: md5
-      md5: ef1255f5d633687400eea1b82fd03d5f.dir
-      size: 639225058
+      md5: 68a5001ae89d7bec2fbbc1792c3fa6cb.dir
+      size: 639073849
       nfiles: 6847
   generate_perturbations:
     cmd: python -m wheat_mlops.perturbations generate --processed-dir 
@@ -57,8 +57,8 @@ stages:
     deps:
     - path: data/processed
       hash: md5
-      md5: ef1255f5d633687400eea1b82fd03d5f.dir
-      size: 639225058
+      md5: 68a5001ae89d7bec2fbbc1792c3fa6cb.dir
+      size: 639073849
       nfiles: 6847
     - path: perturbations.yaml
       hash: md5
@@ -66,11 +66,11 @@ stages:
       size: 900
     - path: src/python/wheat_mlops/perturbations.py
       hash: md5
-      md5: b6f80a993b3360d8a3282feecac1f8c1
-      size: 11247
+      md5: dbf9f197c6a152be27591933e6611297
+      size: 11368
     outs:
     - path: data/perturbed
       hash: md5
-      md5: a066ed0e2b9d917c3762bd163a1ea522.dir
-      size: 6886366124
+      md5: 5ae6e3ab1f62c4b30fec6d9f793e7bdd.dir
+      size: 6885581053
       nfiles: 35625

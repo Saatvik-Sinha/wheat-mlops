@@ -6,6 +6,7 @@ collect:
   # Checkpoints are tried in order; the first one that exists is used.
   checkpoints:
     - data/working/trained/best.pt
+    - checkpoints/trained/best.pt
     - checkpoints/base/yolov8n_base.pt
     - checkpoints/pretrained/yolov8n.pt
   imgsz: 640
