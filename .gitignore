@@ -30,3 +30,6 @@ kaggle.json
 
 # Local monitoring test configs
 monitoring/prometheus-local.yml
+
+# Implementation Notes
+M3_IMPLEMENTATION_NOTES.md
