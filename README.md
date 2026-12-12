@@ -354,6 +354,7 @@ Workflow: `.github/workflows/ci.yml`, triggered on every push and pull request t
 | **Lint (ruff)** | `ruff check` and `ruff format --check` on all Python code (`src/notebooks/` is excluded in `pyproject.toml`) | push, PR |
 | **Test (pytest)** | installs dependencies with CPU-only PyTorch, runs the full test suite | push, PR |
 | **Docker image builds** | builds the `runtime` stage of `docker/Dockerfile` (no push), with layer caching | push, PR, after lint and test |
+| **Robustness gate (M4, synthetic data)** | runs the M4 aggregation, deployment gate and report on synthetic M1-M3 outputs, uploads the report artifact and writes it to the job summary | push, PR, after lint and test |
 | **Deploy frontend to GitHub Pages** | publishes `frontend/` to https://saatvik-sinha.github.io/wheat-mlops/ | push to `pipeline-a` only, after lint and test |
 
 `pipeline-a` is a protected branch: changes come in through pull requests that need one
@@ -544,10 +545,11 @@ minikube kubectl -- apply -f k8s/ -f monitoring/
   that image and condition in `detections/<condition>_boxes.csv` (`n_clean`, `n_degraded`).
 - MLflow UI, experiment `wheat-stability`: one curve per corruption.
 
-First real run (10 validation images, trained checkpoint): severity 1 gives matched ratio about 0.97-0.98
-and mean IoU about 0.96-0.98 for every corruption. At severity 5, Gaussian blur is the most damaging
-(matched ratio 0.59, about 17 detections of difference per image), Gaussian noise adds many new boxes
-and drops confidence, while brightness, contrast and JPEG stay above 0.9 matched ratio.
+Full validation run (685 images, trained checkpoint): severity 1 gives matched ratio 0.96-0.99
+and mean IoU 0.96-0.98 across all corruptions. At severity 5, Gaussian blur loses the most wheat
+heads (matched ratio 0.563, |count diff| 17.1 per image), Gaussian noise degrades localisation the
+most (mean IoU 0.811, matched ratio 0.793, |count diff| 9.4), while JPEG (0.870) and
+brightness/contrast (0.927/0.922) remain relatively stable.
 
 ## M4: Automated robustness testing
 
@@ -574,7 +576,8 @@ aggregate -> deployment gate (PASS / WARN / FAIL) -> report (Markdown + HTML)
 | C. Monitoring | `wheat_api_robustness_*` metrics (execution time, failed runs, gate verdict, aggregate scores, confidence and detection-count shift per condition) + dashboard + alerts | `api.py`, `monitoring/dashboards/wheat-robustness.json` |
 | D. CI/CD | GitHub Actions job `robustness-gate` runs the whole M4 chain on synthetic M1-M3 outputs and attaches the report | `.github/workflows/ci.yml` |
 
-Run (needs the M1 data, a trained checkpoint and the M3 outputs for the full evaluation):
+Run (needs the M1 data, a trained checkpoint at `data/working/trained/best.pt` or
+`checkpoints/trained/best.pt`—or pass `--checkpoint`—and the M3 outputs for the full evaluation):
 
 ```bash
 uv run python -m wheat_mlops.robustness_suite run                      # all steps
