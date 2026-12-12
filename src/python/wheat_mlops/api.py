@@ -14,6 +14,7 @@ Env:  MODEL_PATH         default /app/models/best.pt
       CORS_ORIGINS       comma-separated origins, default "*"
       MAX_UPLOAD_MB      default 10
       STABILITY_SUMMARY_PATH  M3 condition_summary.csv exported as wheat_api_stability_* gauges
+      ROBUSTNESS_SUMMARY_PATH M4 robustness_summary.json exported as wheat_api_robustness_* gauges
 
 Endpoints: POST /predict, GET /health, GET /metrics (Prometheus), GET /docs.
 Metric names and labels follow the contract in monitoring/README.md.
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import math
 import os
 import threading
@@ -57,6 +59,7 @@ UNTRACKED_PATHS = {
     "/openapi.json",
     "/uncertainty/summary",
     "/stability/summary",
+    "/robustness/summary",
 }
 MAX_PIXELS = 25_000_000
 MLFLOW_EXPERIMENT = os.getenv("MLFLOW_EXPERIMENT_NAME", "wheat-api")
@@ -74,6 +77,41 @@ STABILITY_METRICS = {
     "height_change_pct": "Mean absolute height change of matched boxes in percent",
     "conf_diff": "Mean change in detection confidence vs the clean image",
 }
+
+
+# M4 automated robustness testing, written by `python -m wheat_mlops.robustness_suite run`.
+ROBUSTNESS_SUMMARY_PATH = os.getenv(
+    "ROBUSTNESS_SUMMARY_PATH", "data/robustness_suite/latest/robustness_summary.json"
+)
+# per-condition field in robustness_summary.json -> (metric name, Prometheus help text)
+ROBUSTNESS_CONDITION_METRICS = {
+    "map_retained": ("map_retained", "Share of clean mAP@0.5:0.95 kept under degradation"),
+    "matched_ratio": ("matched_ratio", "Share of clean-image boxes still found (M3)"),
+    "conf_diff": ("confidence_shift", "Mean detection confidence change vs the clean image"),
+    "count_diff": ("detection_count_change", "Mean detection count change vs the clean image"),
+}
+STEP_STATES = {"success": 1.0, "failed": 0.0, "skipped": -1.0}
+CHECK_STATES = {"pass": 1.0, "fail": 0.0, "missing": -1.0}
+
+
+def load_robustness_summary(path: str | Path) -> dict:
+    """The M4 summary JSON, or {} if it is missing or unreadable."""
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _finite(value) -> float | None:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def load_condition_summary(path: str | Path) -> list[dict]:
@@ -181,6 +219,127 @@ class Metrics:
             for metric, help_text in STABILITY_METRICS.items()
         }
         self._stability_stamp: tuple | None = None
+        # M4: automated robustness testing, exported from the latest robustness_summary.json.
+        # Run-level gauges carry a run_id label so that nothing is exported before the first
+        # run (an unlabeled gauge would report 0, e.g. a 1970 "last run" timestamp).
+        rob = "wheat_api_robustness_"
+        reg = self.registry
+        self.rob_last_run = Gauge(
+            rob + "last_run_timestamp_seconds",
+            "When the last robustness run finished",
+            ["run_id"],
+            registry=reg,
+        )
+        self.rob_duration = Gauge(
+            rob + "last_run_duration_seconds",
+            "Execution time of the last robustness run",
+            ["run_id"],
+            registry=reg,
+        )
+        self.rob_success = Gauge(
+            rob + "last_run_success",
+            "1 if the last robustness run had no failed step, else 0",
+            ["run_id"],
+            registry=reg,
+        )
+        self.rob_verdict = Gauge(
+            rob + "gate_verdict",
+            "Deployment gate of the last run: 0 PASS, 1 WARN, 2 FAIL",
+            ["run_id"],
+            registry=reg,
+        )
+        self.rob_runs = Gauge(
+            rob + "runs",
+            "Robustness runs so far, by outcome (from the run history)",
+            ["status"],
+            registry=reg,
+        )
+        self.rob_step_seconds = Gauge(
+            rob + "step_duration_seconds",
+            "Execution time of each step in the last run",
+            ["step"],
+            registry=reg,
+        )
+        self.rob_step_state = Gauge(
+            rob + "step_success",
+            "Step outcome in the last run: 1 success, 0 failed, -1 skipped",
+            ["step"],
+            registry=reg,
+        )
+        self.rob_check = Gauge(
+            rob + "gate_check_passed",
+            "Gate check in the last run: 1 pass, 0 fail, -1 missing",
+            ["check"],
+            registry=reg,
+        )
+        self.rob_score = Gauge(
+            rob + "score", "Aggregate robustness score of the last run", ["score"], registry=reg
+        )
+        self.rob_reference = Gauge(
+            rob + "reference",
+            "Clean-image reference values for live drift checks (mean confidence, detections)",
+            ["quantity"],
+            registry=reg,
+        )
+        self.rob_condition = {
+            field: Gauge(rob + name, help_text, ["corruption", "severity"], registry=reg)
+            for field, (name, help_text) in ROBUSTNESS_CONDITION_METRICS.items()
+        }
+        self._robustness_stamp: tuple | None = None
+
+    def refresh_robustness(self, path: str | Path) -> None:
+        """Re-read the M4 summary when the file changed (cheap, called per scrape)."""
+        path = Path(path)
+        stamp = (path.stat().st_mtime_ns, path.stat().st_size) if path.is_file() else None
+        if stamp == self._robustness_stamp:
+            return
+        self._robustness_stamp = stamp
+        gauges = [
+            self.rob_last_run,
+            self.rob_duration,
+            self.rob_success,
+            self.rob_verdict,
+            self.rob_runs,
+            self.rob_step_seconds,
+            self.rob_step_state,
+            self.rob_check,
+            self.rob_score,
+            self.rob_reference,
+            *self.rob_condition.values(),
+        ]
+        for gauge in gauges:
+            gauge.clear()  # drop series of the previous run
+        summary = load_robustness_summary(path)
+        if not summary:
+            return
+        run_id = str(summary.get("run_id", "unknown"))
+        for gauge, value in (
+            (self.rob_last_run, summary.get("finished_at_unix")),
+            (self.rob_duration, summary.get("duration_seconds")),
+            (self.rob_success, 1.0 if summary.get("status") == "success" else 0.0),
+            (self.rob_verdict, summary.get("verdict_code")),
+        ):
+            if _finite(value) is not None:
+                gauge.labels(run_id).set(_finite(value))
+        for status, count in (summary.get("runs") or {}).items():
+            if _finite(count) is not None:
+                self.rob_runs.labels(status).set(_finite(count))
+        for step in summary.get("steps") or []:
+            self.rob_step_state.labels(step["name"]).set(STEP_STATES.get(step["status"], 0.0))
+            if _finite(step.get("seconds")) is not None:
+                self.rob_step_seconds.labels(step["name"]).set(_finite(step["seconds"]))
+        for check in summary.get("checks") or []:
+            self.rob_check.labels(check["name"]).set(CHECK_STATES.get(check["status"], 0.0))
+        for name, value in (summary.get("scores") or {}).items():
+            if _finite(value) is not None:
+                self.rob_score.labels(name).set(_finite(value))
+        for name, value in (summary.get("reference") or {}).items():
+            if _finite(value) is not None:
+                self.rob_reference.labels(name).set(_finite(value))
+        for row in summary.get("conditions") or []:
+            for field, gauge in self.rob_condition.items():
+                if _finite(row.get(field)) is not None:
+                    gauge.labels(row["corruption"], str(row["severity"])).set(_finite(row[field]))
 
     def refresh_stability(self, path: str | Path) -> None:
         """Re-read the stability summary when the file changed (cheap, called per scrape)."""
@@ -347,6 +506,7 @@ def create_app(detector: YoloDetector | None = None) -> FastAPI:
     @app.get("/metrics", include_in_schema=False)
     def prometheus_metrics():
         metrics.refresh_stability(STABILITY_SUMMARY_PATH)
+        metrics.refresh_robustness(ROBUSTNESS_SUMMARY_PATH)
         return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
     @app.post("/predict", response_model=PredictResponse)
@@ -430,6 +590,13 @@ def create_app(detector: YoloDetector | None = None) -> FastAPI:
         if not rows:
             return JSONResponse({"status": "no_stability_run_yet"}, status_code=404)
         return JSONResponse({"conditions": rows})
+
+    @app.get("/robustness/summary")
+    def robustness_summary():
+        summary = load_robustness_summary(ROBUSTNESS_SUMMARY_PATH)
+        if not summary:
+            return JSONResponse({"status": "no_robustness_run_yet"}, status_code=404)
+        return JSONResponse(summary)
 
     return app
 
