@@ -22,12 +22,9 @@ tracking and Jenkins, so the two approaches can be compared.
 5. [Step-by-step reproduction](#5-step-by-step-reproduction)
 6. [CI/CD with GitHub Actions](#6-cicd-with-github-actions)
 7. [Results and metrics](#7-results-and-metrics)
-8. [Troubleshooting](#8-troubleshooting)
+8. [End-term robustness extension](#8-end-term-robustness-extension)
 9. [Clean up](#9-clean-up)
 10. [Team](#10-team)
-11. [Image robustness extension](#image-robustness-extension)
-12. [M3: Bounding-box stability](#m3-bounding-box-stability-under-degradation)
-13. [M4: Automated robustness testing](#m4-automated-robustness-testing)
 
 ---
 
@@ -145,12 +142,12 @@ git clone https://github.com/Saatvik-Sinha/wheat-mlops.git
 cd wheat-mlops
 git checkout pipeline-a
 uv venv --python 3.14
-source .venv/Scripts/activate
 uv sync --all-groups
 ```
 
 `uv sync` creates `.venv/` with Python 3.14 and every dependency from `uv.lock`
-(DVC, MLflow, Ultralytics, pytest, ruff, ...). Prefix commands with `uv run` to use it.
+(DVC, MLflow, Ultralytics, pytest, ruff, ...). Prefix commands with `uv run` to use it; manual
+environment activation is not required.
 
 > On Linux, `uv.lock` resolves the CUDA build of PyTorch (about 3 GB). Nothing here needs CUDA
 > locally, so you can skip it by installing CPU wheels; the same approach is used in
@@ -171,13 +168,14 @@ uv run --with fastapi --with httpx --with prometheus-client --with python-multip
 2. Put your Kaggle API token in place:
    - Linux/macOS: `~/.kaggle/kaggle.json` (`chmod 600 ~/.kaggle/kaggle.json`)
    - Windows: `C:\Users\<you>\.kaggle\kaggle.json`
-3. Run the DVC stage:
+3. Download and prepare the dataset through DVC:
 
 ```bash
-uv run dvc repro
+uv run dvc repro prepare_data
 ```
 
-This downloads and unzips the data into `data/raw/` (`train.csv`, `train/*.jpg`, `test/*.jpg`). Running it again does nothing while the data is unchanged.
+This runs the download and preparation stages. The raw Kaggle files are placed in `data/raw/`
+and YOLO images, labels, and `dataset.yaml` are written to `data/processed/`.
 
 ### Step 2: Prepare data and build the base model (MLflow pipeline)
 
@@ -208,15 +206,15 @@ Open http://localhost:5000 to see the experiments `wheat-mlops-pipeline-a` (this
 Training does not need a GPU, so that model can easily run on local machine with low specs.
 
 1. Start with the first round of training, which will download a pretrained instance of yolo and starts finetuning the model on our dataset.
-`python -m wheat_mlops.train --data-yaml data/processed/dataset.yaml --out-dir data/working/trained --params ./train_params.yaml`
+`uv run python -m wheat_mlops.train --data-yaml data/processed/dataset.yaml --out-dir data/working/trained --params train_params.yaml`
 
 2. In order to continue training on the previuosly fintuned model, run the following command. 
-`python -m wheat_mlops.train --data-yaml data/processed/dataset.yaml --out-dir data/working/trained --params ./improve_params.yaml`
+`uv run python -m wheat_mlops.train --data-yaml data/processed/dataset.yaml --out-dir data/working/trained --params improve_params.yaml`
 
 3. All the training statistics and model artifacts will be saved in MLFlow database.
 
 4. To view the results run the following commands to open the dashboards
-`./src/old_scripts/start_mlflow_ui.sh`
+`uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000`
 
 ### Step 4: Build and run the API with Docker
 
@@ -354,7 +352,6 @@ Workflow: `.github/workflows/ci.yml`, triggered on every push and pull request t
 | **Lint (ruff)** | `ruff check` and `ruff format --check` on all Python code (`src/notebooks/` is excluded in `pyproject.toml`) | push, PR |
 | **Test (pytest)** | installs dependencies with CPU-only PyTorch, runs the full test suite | push, PR |
 | **Docker image builds** | builds the `runtime` stage of `docker/Dockerfile` (no push), with layer caching | push, PR, after lint and test |
-| **Robustness gate (M4, synthetic data)** | runs the M4 aggregation, deployment gate and report on synthetic M1-M3 outputs, uploads the report artifact and writes it to the job summary | push, PR, after lint and test |
 | **Deploy frontend to GitHub Pages** | publishes `frontend/` to https://saatvik-sinha.github.io/wheat-mlops/ | push to `pipeline-a` only, after lint and test |
 
 `pipeline-a` is a protected branch: changes come in through pull requests that need one
@@ -385,46 +382,117 @@ The Jenkins version of this CI is on the `pipeline-b` branch (`Jenkinsfile`, set
 Training curves (loss, precision, recall, mAP per epoch), the PR curve and the confusion matrix
 are in `data/working/trained/run/` after step 3, and in the MLflow run under **Artifacts -> plots**.
 
-### M2: Detection Uncertainty Estimation & Confidence Calibration
-
-This module evaluates the reliability of model confidence scores (whether a 0.95 confidence detection actually corresponds to a true wheat head or a hallucination/background false positive):
-
-1. **A. Collect confidence scores**:
-   Runs YOLO inference and records confidence distributions across:
-   - Clean images (unmodified validation set)
-   - Mildly degraded images (subtle blur, low noise, slight contrast perturbation)
-   - Moderately degraded images (medium blur, moderate Gaussian noise, JPEG compression)
-   - Heavily degraded images (severe defocus blur, high noise, extreme contrast)
-   - Domain-shifted images (field fog/haze, sunset color temperature shifts, shadow patterns)
-
-2. **B. Check whether predictions are correct**:
-   For each predicted box:
-   - Calculates Intersection over Union (IoU) with all ground-truth boxes.
-   - Matches predicted and ground-truth boxes using a strict one-to-one matching procedure (sorted by confidence descending).
-   - Labels the prediction as a True Positive (TP, Scenario A) if matched to an unmatched GT with IoU $\ge$ 0.5, or False Positive (FP, Scenario B) otherwise.
-
-3. **C. Evaluate confidence calibration**:
-   - **Reliability Diagrams**: Confidence vs. actual accuracy per bin, with gap errors and sample count histograms.
-   - **Calibration Errors**: Expected Calibration Error (ECE) and Maximum Calibration Error (MCE).
-   - **Brier Score**: Mean squared error between predicted confidence probabilities and binary correctness outcomes.
-   - **MLflow Tracking**: Tracked under experiment `wheat-uncertainty` logging all scalar metrics, comparative curves, and reliability diagram plots.
-   - **Prometheus & Grafana**: Exposes `wheat_api_uncertain_detections_total` metric and `/uncertainty/summary` endpoint.
-
-Run evaluation:
-```bash
-# Fast smoke run on 15 images
-python -m wheat_mlops.evaluate_uncertainty --smoke
-
-# Full evaluation across all conditions
-python -m wheat_mlops.evaluate_uncertainty --iou-thresh 0.5 --n-bins 10
-```
-
 **Service metrics** (from Prometheus/Grafana): request rate, p50/p95 latency of `/predict`,
-error rate, detections per image, mean confidence per image, and uncertainty counters.
+error rate, detections per image and mean confidence per image.
 
 ---
 
-## 8. Clean up
+## 8. End-term robustness extension
+
+The extension evaluates whether the wheat detector remains reliable when its input images are
+degraded or differ from the images used for training. It has four connected stages: image
+perturbation and domain shift, detection uncertainty, bounding-box stability, and automated
+robustness testing. The stages use the prepared validation set and a shared trained checkpoint.
+
+### 8.1 Fresh setup for the extension
+
+Follow steps 0 and 1 above to install the project and prepare `data/processed/`. Train the model
+as described in step 3, which creates `data/working/trained/best.pt`. The full evaluations use
+this checkpoint by default. Training can take a long time on CPU; a GPU host can be used for
+training, while generation and evaluation can run locally. Use `--checkpoint` (or the relevant
+configuration file) to select another trained checkpoint.
+
+### 8.2 Stage 1 — Image perturbation and domain shift
+
+The generator keeps the original validation images and labels, then creates five severity levels
+of Gaussian blur, Gaussian noise, brightness shift, contrast shift, and JPEG compression.
+`manifest.csv` preserves the source image ID, generated image, corruption, severity, and seed.
+The benchmark evaluates each standard condition and runs SPSA over blur, noise, and brightness
+parameters to search for a difficult setting.
+
+Generate the perturbed dataset and run the benchmark:
+
+```bash
+uv run dvc repro generate_perturbations
+uv run python -m wheat_mlops.robustness --dataset-dir data/perturbed
+```
+
+The generated images and manifest are in `data/perturbed/`; timestamped benchmark results are
+in `data/robustness/results/`. The current implementation uses synthetic changes to the existing
+validation images. It does not include a separate labelled dataset from other locations, cameras,
+seasons, or growth stages; those external images should be evaluated separately if available.
+
+### 8.3 Stage 2 — Detection uncertainty
+
+Predictions are matched one-to-one with ground-truth boxes to label detections as correct or
+incorrect. Reliability diagrams, Expected Calibration Error (ECE), Maximum Calibration Error
+(MCE), and Brier score describe how well confidence scores reflect correctness across clean,
+degraded, and simulated domain-shift conditions.
+
+```bash
+uv run python -m wheat_mlops.evaluate_uncertainty --model-path data/working/trained/best.pt
+```
+
+Results are written to `data/working/uncertainty/` and logged to the local MLflow experiment
+`wheat-uncertainty`. Add `--smoke` for a quick 15-image check or `--no-mlflow` to skip logging.
+
+### 8.4 Stage 3 — Bounding-box stability
+
+This stage compares detections on each clean image with detections on its perturbed versions. It
+reports matched, missed, and new boxes; overlap (IoU); changes in location, size, and confidence;
+and summaries by corruption and severity.
+
+```bash
+uv run python -m wheat_mlops.stability.collect --checkpoint data/working/trained/best.pt --overwrite
+uv run python -m wheat_mlops.stability.metrics
+uv run python -m wheat_mlops.stability.report
+```
+
+The full results are written under `data/stability/` and logged to MLflow experiment
+`wheat-stability`. Add `--max-images 10` to the collection command for a small check.
+
+### 8.5 Stage 4 — Automated robustness testing
+
+The suite coordinates the evaluation stages, aggregates their outputs, applies configurable
+deployment thresholds, and creates Markdown and HTML reports. Each run is written under
+`data/robustness_suite/runs/`; the latest summary and report are available in
+`data/robustness_suite/latest/`.
+
+```bash
+uv run python -m wheat_mlops.robustness_suite run
+```
+
+For a quicker end-to-end check on a small image subset, use the mini configuration. Its metrics
+are only for checking that the pipeline works, not for drawing conclusions about model quality.
+
+```bash
+uv run python -m wheat_mlops.robustness_suite run --config robustness_suite.mini.yaml
+```
+
+To exercise report generation and the deployment gate without a dataset or model, run the
+synthetic demo:
+
+```bash
+uv run python -m wheat_mlops.robustness_suite demo
+```
+
+The robustness outputs use local DVC and MLflow configuration. MLflow's SQLite-backed UI can be
+opened with `uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000`. The M4 summary
+is also exposed for the project's API, Prometheus, and Grafana monitoring setup.
+
+### Extension configuration
+
+- `perturbations.yaml` — corruption severities, evaluation settings, and SPSA search bounds.
+- `stability.yaml` — checkpoint selection and box-matching/report settings.
+- `robustness_suite.yaml` — M4 steps, output locations, and deployment-gate thresholds.
+- `robustness_suite.mini.yaml` — reduced-size end-to-end evaluation settings.
+
+The gate thresholds are starting values; interpret them alongside the measured results and the
+size and source of the evaluation data.
+
+---
+
+## 9. Clean up
 
 ```bash
 minikube kubectl -- delete namespace wheat-mlops     # removes the API, Prometheus and Grafana
@@ -434,7 +502,7 @@ docker image rm wheat-mlops:0.2.0 wheat-mlops:runtime
 
 ---
 
-## 9. Team
+## 10. Team
 
 | Member | Tools |
 |---|---|
@@ -442,182 +510,3 @@ docker image rm wheat-mlops:0.2.0 wheat-mlops:runtime
 | Saatvik Sinha | Docker, Kubernetes |
 | Ritu Raj Sharma | GitHub Actions, Jenkins |
 | Lomesh Soni | Prometheus, Grafana |
-
----
-
-## Image robustness extension
-
-The robustness experiment uses the prepared validation split only. It creates clean copies and
-five severity levels of Gaussian blur, Gaussian noise, brightness shift, contrast shift, and JPEG
-compression. The generator is deterministic for a fixed configuration and seed, preserves YOLO
-labels, and writes `data/perturbed/manifest.csv` with the source image, generated image, split,
-corruption parameters, and seed.
-
-Generate the dataset (add `--overwrite` to replace an existing output):
-
-```bash
-uv run python -m wheat_mlops.perturbations generate
-```
-
-The DVC pipeline also prepares the YOLO dataset and generates the perturbations locally:
-
-```bash
-uv run dvc repro generate_perturbations
-```
-
-Run the standard corruption benchmark and SPSA search with the configured trained checkpoint:
-
-```bash
-uv run python -m wheat_mlops.robustness --dataset-dir data/perturbed
-```
-
-The checkpoint defaults to `data/working/trained/best.pt` and can be overridden with
-`--checkpoint`. SPSA searches blur, noise, and brightness on a deterministic, stratified subset;
-standard conditions and the selected SPSA setting are compared on the remaining validation
-images. The objective is `1 - mAP@0.5:0.95`. Each run writes metrics, the SPSA history, a JSON
-report, and clean/degraded example pairs under `data/robustness/results/`, and logs them to the
-local MLflow experiment. DVC tracks the generated dataset and manifest.
-
-
-## M3: Bounding-box stability under degradation
-
-M3 asks: when an image is degraded, does YOLO keep finding the wheat heads in the *same places*?
-The detection count can stay almost the same while boxes move, resize or get replaced, so counts
-alone are not enough. M3 compares the boxes predicted on the clean image with the boxes predicted
-on each degraded copy (the 5 corruptions x 5 severities generated by M1 in `data/perturbed/`).
-It needs no new dependencies and does not change the M1 or M2 code. Settings: `stability.yaml`.
-
-| Part | Module | Output (under `data/stability/`) |
-|---|---|---|
-| A. Collect boxes | `wheat_mlops.stability.collect` | `detections/<condition>_boxes.csv` (every box with confidence) and `<condition>_images.csv` (also images with 0 boxes) |
-| B. Stability metrics | `wheat_mlops.stability.metrics` | `metrics/per_image_stability.csv`, `metrics/condition_summary.csv` |
-| C. Tables, plots, MLflow | `wheat_mlops.stability.report` | `report/tables/*`, `report/plots/*`, MLflow experiment `wheat-stability` |
-| D. Grafana | `/metrics` of the API + `monitoring/dashboards/wheat-stability.json` | dashboard "Wheat Detection - Bounding-Box Stability (M3)" |
-
-**Metrics.** Clean boxes are paired one-to-one with degraded boxes (Hungarian matching on IoU; a
-pair counts when IoU >= `metrics.match_iou`, default 0.5). Per image and condition:
-matched detection ratio, new / missed boxes, detection count difference, mean IoU of matched
-boxes, `stability_iou` (misses count as 0), box centre displacement (px and relative to box size),
-width / height change (%), mean log area ratio (grow vs shrink), and confidence change.
-
-Run (needs the M1 dataset and a trained checkpoint; the first one that exists out of
-`data/working/trained/best.pt`, `checkpoints/trained/best.pt`, `checkpoints/base/yolov8n_base.pt`,
-`checkpoints/pretrained/yolov8n.pt` is used, or pass `--checkpoint`. Check the
-`Using checkpoint: ...` line it prints: the base/pretrained models are untrained for wheat):
-
-```bash
-uv run python -m wheat_mlops.stability.collect --max-images 10   # quick smoke run, then drop the flag
-uv run python -m wheat_mlops.stability.metrics
-uv run python -m wheat_mlops.stability.report                    # add --no-mlflow to skip MLflow
-# or all three as one DVC stage (after `dvc repro generate_perturbations`):
-uv run dvc repro stability
-uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000   # experiment: wheat-stability
-```
-
-Collection is resumable (finished conditions are skipped; `--overwrite` redoes them).
-In MLflow every metric is logged as `<metric>.<corruption>` with the severity as the step, so the
-UI draws a stability-vs-severity curve per corruption.
-
-**Grafana.** The API exports the summary as `wheat_api_stability_<metric>{corruption,severity}`
-gauges (re-read whenever `condition_summary.csv` changes) and as JSON at `GET /stability/summary`.
-Locally, run the API from the repo root after the stability run; the default path is
-`data/stability/metrics/condition_summary.csv` (override with `STABILITY_SUMMARY_PATH`).
-On Kubernetes, hand the file to the pod through an (optional) ConfigMap, then re-apply the
-monitoring manifests so Grafana picks up the new dashboard:
-
-```bash
-minikube kubectl -- create configmap wheat-stability-summary -n wheat-mlops \
-    --from-file=condition_summary.csv=data/stability/metrics/condition_summary.csv \
-    --dry-run=client -o yaml | minikube kubectl -- apply -f -
-minikube kubectl -- apply -f k8s/ -f monitoring/
-```
-
-**Checking the results by eye.** Open these files in `data/stability/report/`:
-
-- `plots/boxes_<image_id>.png`: one image, every corruption at severity 1, 3, 5. Green = boxes on the
-  clean image, red = boxes on the degraded image. Thin red boxes sitting exactly on green ones mean
-  *stable*. Green boxes with no red box mean a wheat head was *lost* (typical for strong blur); red
-  boxes with no green box are *new* detections (typical for strong noise).
-- `plots/stability_vs_severity.png` and the three `heatmap_*.png`: curves should fall (matched ratio,
-  IoU) or rise (displacement, count difference) with severity, with severity 1 close to perfect.
-- `tables/stability_tables.md`: the same numbers as text.
-- Spot-check one number by hand: pick a row of `metrics/per_image_stability.csv`, then count boxes for
-  that image and condition in `detections/<condition>_boxes.csv` (`n_clean`, `n_degraded`).
-- MLflow UI, experiment `wheat-stability`: one curve per corruption.
-
-Full validation run (685 images, trained checkpoint): severity 1 gives matched ratio 0.96-0.99
-and mean IoU 0.96-0.98 across all corruptions. At severity 5, Gaussian blur loses the most wheat
-heads (matched ratio 0.563, |count diff| 17.1 per image), Gaussian noise degrades localisation the
-most (mean IoU 0.811, matched ratio 0.793, |count diff| 9.4), while JPEG (0.870) and
-brightness/contrast (0.927/0.922) remain relatively stable.
-
-## M4: Automated robustness testing
-
-M4 asks: *can we evaluate the robustness of the detector automatically, write a report, and use
-the result to decide whether a model may be deployed?* It turns M1-M3 into one system. Settings
-and deployment thresholds: `robustness_suite.yaml`. Code: `src/python/wheat_mlops/robustness_suite/`.
-
-```
-run M1 benchmark + SPSA -> M2 calibration -> M3 stability     (each step timed; a failed step
-        |                                                       is recorded, the rest still run)
-aggregate -> deployment gate (PASS / WARN / FAIL) -> report (Markdown + HTML)
-        |                    |                          |
-      MLflow run       robustness_summary.json      runs_history.jsonl
-   (wheat-robustness)   -> API /metrics -> Prometheus -> Grafana + alerts
-```
-
-| Part | What M4 does | Where |
-|---|---|---|
-| Orchestration | Runs the M1-M3 commands in order, times each one, keeps going after a failure | `robustness_suite/orchestrate.py` |
-| Aggregation | One row per corruption x severity: mAP kept, matched ratio, IoU, confidence and count change; overall scores (mean mAP kept, SPSA worst case, worst ECE, ...) | `aggregate.py` |
-| Deployment gate | Checks scores against thresholds; `fail` checks block deployment, `warn` checks flag it | `gate.py`, `gate:` in `robustness_suite.yaml` |
-| Report | Performance degradation, SPSA search, unreliable predictions, box stability, failure examples, deployment assessment | `report.py` |
-| A. Experiment tracking | One MLflow run per evaluation: git commit, SHA-256 of the checkpoint and of every config, all scores, step times, and every artifact (CSVs, reliability diagrams, stability plots, SPSA history, failure images, report) | `tracking.py`, experiment `wheat-robustness` |
-| C. Monitoring | `wheat_api_robustness_*` metrics (execution time, failed runs, gate verdict, aggregate scores, confidence and detection-count shift per condition) + dashboard + alerts | `api.py`, `monitoring/dashboards/wheat-robustness.json` |
-| D. CI/CD | GitHub Actions job `robustness-gate` runs the whole M4 chain on synthetic M1-M3 outputs and attaches the report | `.github/workflows/ci.yml` |
-
-Run (needs the M1 data, a trained checkpoint at `data/working/trained/best.pt` or
-`checkpoints/trained/best.pt`—or pass `--checkpoint`—and the M3 outputs for the full evaluation):
-
-```bash
-uv run python -m wheat_mlops.robustness_suite run                      # all steps
-uv run python -m wheat_mlops.robustness_suite run --only stability      # some steps only
-uv run python -m wheat_mlops.robustness_suite report                    # rebuild from existing outputs
-uv run python -m wheat_mlops.robustness_suite demo                      # synthetic data, no model needed
-uv run dvc repro robustness_suite                                       # as a DVC stage
-uv run mlflow run . -e robustness_suite --env-manager local             # as an MLflow project
-```
-
-**Quick run (about 15 images, minutes on a CPU).** To see the whole system work without the
-multi-hour evaluation, `robustness_suite.mini.yaml` copies 15 validation images
-(`wheat_mlops.robustness_suite.subset`, balanced over field sites) and runs every step on them
-(SPSA searches on 5 images with 3 iterations, `perturbations.mini.yaml`). It inherits the
-checkpoint and gate thresholds from `robustness_suite.yaml` and writes to
-`data/robustness_suite_mini/` (MLflow experiment `wheat-robustness-mini`). Its numbers are too
-noisy to judge a model; use it to check the pipeline end to end.
-
-```bash
-uv run python -m wheat_mlops.robustness_suite run --config robustness_suite.mini.yaml
-```
-
-Add `--fail-on fail` to exit with code 2 when the gate says FAIL (use it in CI before deploying);
-`--fail-on warn` also stops on WARN (exit 3). A crashed run exits with 1, and `--skip-mlflow`
-skips MLflow. Every run writes `data/robustness_suite/runs/<run_id>/` (report, `tables/*.csv`,
-`plots/`, step `logs/`, copied M1-M3 figures); the newest is copied to `data/robustness_suite/latest/`.
-
-The gate thresholds are a first proposal; tune them once the full evaluation on real data has run.
-The synthetic data used by `demo` and the tests is made up and is never a result.
-
-**Prometheus and Grafana.** The API reads `data/robustness_suite/latest/robustness_summary.json`
-(override with `ROBUSTNESS_SUMMARY_PATH`) and re-reads it when it changes. In Kubernetes:
-
-```bash
-minikube kubectl -- create configmap wheat-robustness-summary -n wheat-mlops \
-    --from-file=robustness_summary.json=data/robustness_suite/latest/robustness_summary.json \
-    --dry-run=client -o yaml | minikube kubectl -- apply -f -
-minikube kubectl -- apply -f k8s/ -f monitoring/
-```
-
-The dashboard "Wheat Detection - Automated Robustness Testing (M4)" also compares **live**
-`/predict` traffic with the clean-image reference of the last evaluation (mean confidence and
-detections per image), so a shift in the incoming images shows up even between evaluations.
